@@ -53,6 +53,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       upstream_tag: ${{ steps.check.outputs.upstream_tag }}
       tag: ${{ steps.check.outputs.tag }}
+      rust_version: ${{ steps.check.outputs.rust_version }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -62,10 +63,18 @@ jobs:
         run: |
           skip() { echo "$1"; echo "build=false" >> "$GITHUB_OUTPUT"; exit 0; }
 
-          upstream_tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          release_json=$(gh api "repos/$UPSTREAM/releases/latest")
+          upstream_tag=$(jq -r .tag_name <<< "$release_json")
+          published_at=$(jq -r .published_at <<< "$release_json")
           sha=$(gh api "repos/$UPSTREAM/commits/$upstream_tag" --jq .sha)
           version=$(gh api "repos/$UPSTREAM/contents/package.json?ref=$sha" --jq .content | base64 -d | jq -r .version)
-          echo "Upstream latest release: $upstream_tag ($sha, package.json $version)"
+          # Match the Rust stable version that was current when upstream published
+          # this release (older locked deps can break on newer rustc releases, e.g.
+          # wl-clipboard-rs 0.8.1 on Rust 1.100's `!` fallback change).
+          rust_version=$(gh api "repos/rust-lang/rust/releases?per_page=30" \
+            | jq -r --arg d "$published_at" \
+              '[.[] | select(.draft == false and .prerelease == false and .published_at <= $d)][0].tag_name // "stable"')
+          echo "Upstream latest release: $upstream_tag ($sha, package.json $version, published $published_at, rust $rust_version)"
 
           # Tags here point at the upstream commit they were built from.
           tag=""
@@ -92,6 +101,7 @@ jobs:
             echo "version=$version"
             echo "upstream_tag=$upstream_tag"
             echo "tag=$tag"
+            echo "rust_version=$rust_version"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -131,7 +141,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: ${{ needs.check.outputs.rust_version }}
 
       - name: Install build dependencies
         run: |
